@@ -252,10 +252,20 @@ function geometryPath(geometry,project){
   else if(geometry?.type==='MultiPolygon')geometry.coordinates.forEach(addPolygon);
   return rings.join(' ');
 }
+function removeLegacyWorldZoomControls(){
+  document.querySelectorAll('.world-map-tools,[data-world-zoom]').forEach(node=>node.remove());
+  if(!document.getElementById('murano-hide-world-zoom-controls')){
+    const style=document.createElement('style');
+    style.id='murano-hide-world-zoom-controls';
+    style.textContent='.world-map-tools,[data-world-zoom]{display:none!important}';
+    document.head.appendChild(style);
+  }
+}
 async function loadWorldMap(el){
   el.innerHTML='<div class="map-loading">世界地図を読み込んでいます…</div>';
   await ensureWorldData();
   if(mapMode!=='world'||!el.isConnected)return;
+  removeLegacyWorldZoomControls();
   const directory=document.querySelector('.country-directory');if(directory)directory.outerHTML=worldDirectory();
   el.innerHTML=`<svg id="world-svg" viewBox="0 0 1440 720" role="img" aria-label="世界地図"></svg><div class="map-gesture-hint">ドラッグで移動・ピンチで拡大</div>`;
   const svg=el.querySelector('#world-svg');
@@ -312,6 +322,7 @@ function regionForWorldCountry(code,feature){
 function renderWorldRegionPaths(region){
   const svg=document.querySelector('#world-svg');
   if(!svg||!worldFeatures)return;
+
   const selected=region==='all'
     ? worldFeatures.filter(f=>!WORLD_EXCLUDED.has(countryCode(f))&&countryInfo(countryCode(f)))
     : worldFeatures.filter(f=>{
@@ -325,39 +336,22 @@ function renderWorldRegionPaths(region){
     return;
   }
 
-  // 地域ごとに経度の中心を取り直し、日付変更線付近の島国も近い位置に描画する
-  const lonValues=[];
-  const collect=(v)=>{
-    if(!Array.isArray(v))return;
-    if(typeof v[0]==='number'&&typeof v[1]==='number'){
-      const lon=v[0]*Math.PI/180;
-      lonValues.push([Math.cos(lon),Math.sin(lon)]);
-    }else v.forEach(collect);
-  };
-  selected.forEach(f=>collect(f.geometry?.coordinates));
-  let centerLon=0;
-  if(region!=='all'&&lonValues.length){
-    const sx=lonValues.reduce((a,p)=>a+p[0],0),sy=lonValues.reduce((a,p)=>a+p[1],0);
-    centerLon=Math.atan2(sy,sx)*180/Math.PI;
-  }
-  const wrapLon=lon=>{
-    let d=(lon-centerLon+540)%360-180;
-    return d;
-  };
-  const project=(lon,lat)=>[(wrapLon(lon)+180)/360*1440,(90-Math.max(-89.5,Math.min(89.5,lat)))/180*720];
-
-  const ownersNow=owners('world');
-  const paths=selected.map(f=>{
-    const code=countryCode(f),info=countryInfo(code);if(!info)return '';
-    const color=worldOwnerColor(ownersNow[code]);
+  // Canonical equirectangular projection: keep the same longitude/latitude
+  // coordinates as the full-world map; only the selected region is drawn.
+  const project=(lon,lat)=>[(lon+180)/360*1440,(90-Math.max(-89.5,Math.min(89.5,lat)))/180*720];
+  const ownerMap=owners('world');
+  svg.innerHTML=selected.map(f=>{
+    const code=countryCode(f),info=countryInfo(code);
+    if(!info)return '';
     const d=geometryPath(f.geometry,project);
-    return `<path class="world-country" data-country="${esc(code)}" data-region="${esc(info.region)}" d="${d}" fill="${color}" stroke="#96958d" stroke-width=".42" vector-effect="non-scaling-stroke" fill-rule="evenodd" tabindex="0" role="button" aria-label="${esc(info.name)}"><title>${esc(info.name)}</title></path>`;
+    return `<path class="world-country" data-country="${esc(code)}" data-region="${esc(regionForWorldCountry(code,f))}" d="${d}" fill="${worldOwnerColor(ownerMap[code])}" stroke="#96958d" stroke-width=".32" vector-effect="non-scaling-stroke" fill-rule="evenodd" tabindex="0" role="button" aria-label="${esc(info.name)}"><title>${esc(info.name)}</title></path>`;
   }).join('');
-  svg.innerHTML=paths;
   svg.setAttribute('aria-label',region==='all'?'世界地図':`${region}の地図`);
   svg.querySelectorAll('[data-country]').forEach(n=>{
     n.addEventListener('click',()=>showCountry(n.dataset.country));
-    n.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showCountry(n.dataset.country)}});
+    n.addEventListener('keydown',e=>{
+      if(e.key==='Enter'||e.key===' '){e.preventDefault();showCountry(n.dataset.country);}
+    });
   });
 
   if(region==='all'){
@@ -376,13 +370,21 @@ function renderWorldRegionPaths(region){
   if(!points.length)return;
   let minX=Math.min(...points.map(p=>p[0])),maxX=Math.max(...points.map(p=>p[0]));
   let minY=Math.min(...points.map(p=>p[1])),maxY=Math.max(...points.map(p=>p[1]));
-  const padX=Math.max(16,(maxX-minX)*.075),padY=Math.max(16,(maxY-minY)*.075);
+
+  // Europe: focus on the populated western part of Russia instead of letting
+  // the full Russian landmass dominate the frame.
+  if(region==='ヨーロッパ'){
+    const lonToX=lon=>(lon+180)/360*1440;
+    minX=Math.max(minX,lonToX(-25));
+    maxX=Math.min(maxX,lonToX(75));
+  }
+
+  const padX=Math.max(10,(maxX-minX)*.06),padY=Math.max(10,(maxY-minY)*.08);
   minX=Math.max(0,minX-padX);maxX=Math.min(1440,maxX+padX);
   minY=Math.max(0,minY-padY);maxY=Math.min(720,maxY+padY);
   let w=Math.max(1,maxX-minX),h=Math.max(1,maxY-minY);
-  // SVG表示枠（2:1）に合わせ、地域の形を切らずに大きく表示
-  const ratio=2;
-  if(w/h>ratio)h=w/ratio;else w=h*ratio;
+  const viewportRatio=2;
+  if(w/h>viewportRatio)h=w/viewportRatio;else w=h*viewportRatio;
   const cx=(minX+maxX)/2,cy=(minY+maxY)/2;
   let x=cx-w/2,y=cy-h/2;
   x=Math.max(0,Math.min(1440-w,x));y=Math.max(0,Math.min(720-h,y));
@@ -390,8 +392,9 @@ function renderWorldRegionPaths(region){
   svg.setAttribute('viewBox',`${x} ${y} ${w} ${h}`);
 }
 function fitWorldRegion(region){
-  if(!worldFeatures||!worldView)return;
+  if(!worldFeatures)return;
   worldRegion=region;
+  removeLegacyWorldZoomControls();
   renderWorldRegionPaths(region);
 }
 function worldDirectory(){
