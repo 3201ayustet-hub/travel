@@ -8,7 +8,7 @@ const WORLD_URL='https://raw.githubusercontent.com/datasets/geo-countries/main/d
 const WORLD_CATALOG_URL='./world-countries.json';
 const WORLD_EXCLUDED=new Set(['JPN']);
 const WORLD_REGIONS=['アジア','ヨーロッパ','アフリカ','北アメリカ','南アメリカ','オセアニア'];
-let mapMode='japan'; let worldFeatures=null; let worldCatalog=[]; let worldView=null;
+let mapMode='japan'; let worldFeatures=null; let worldCatalog=[]; let worldView=null; let worldRegion='all'; let japanSvgText=null;
 const REGIONS=['北海道','東北','関東','中部','近畿','中国','四国','九州・沖縄'];
 const PREFS=[
 ['01','北海道','北海道'],['02','青森県','東北'],['03','岩手県','東北'],['04','宮城県','東北'],['05','秋田県','東北'],['06','山形県','東北'],['07','福島県','東北'],
@@ -77,6 +77,7 @@ async function bootstrap(){
     db.stays=await select('murano_travel_stays',`select=*&game_id=eq.${db.game.id}&order=stay_date.asc,created_at.asc`);
     db.settlements=await select('murano_travel_settlements',`select=*&game_id=eq.${db.game.id}&order=settled_at.asc`);
     render();
+    ensureWorldData().catch(()=>{}); // preload for near-instant map switching
   }catch(e){
     console.error(e);renderError(e);
   }finally{loading=false}
@@ -173,7 +174,8 @@ function mapScreen(){
   const completed=mapMode==='japan'?db.players.flatMap(p=>completedRegions(p.id).map(r=>({p,r}))):[];
   const count=mapMode==='japan'?47-excluded().size:194;
   return `<header class="topbar"><div class="brand-lockup"><div class="brand-mark">旅</div><div><div class="eyebrow">旅の記録を、仲間と楽しむ</div><div class="game-logo">ムラノ旅行記</div></div></div><div class="map-switch"><button class="${mapMode==='japan'?'selected':''}" data-map-mode="japan">日本</button><button class="${mapMode==='world'?'selected':''}" data-map-mode="world">世界</button></div></header>
-  <section class="map-intro"><div><span class="section-kicker">YOUR TRAVEL ATLAS</span><h1>${mapMode==='japan'?'日本の旅を、塗り重ねよう':'世界へ、旅の足跡を広げよう'}</h1><p>${mapMode==='japan'?'47都道府県の旅の記録と領土をひと目で。':'世界194か国の旅の記録と領土をひと目で。'}</p></div><div class="atlas-count"><strong>${count}</strong><span>${mapMode==='japan'?'都道府県':'か国'}</span></div></section>
+  <section class="map-intro"><div><span class="section-kicker">YOUR TRAVEL ATLAS</span><h1>${mapMode==='japan'?'日本の旅を、塗り重ねよう':'世界の旅を、地図に刻もう'}</h1><p>${mapMode==='japan'?'47都道府県の旅の記録と領土をひと目で。':'世界194か国の旅の記録と領土をひと目で。'}</p></div><div class="atlas-count"><strong>${count}</strong><span>${mapMode==='japan'?'都道府県':'か国'}</span></div></section>
+  ${mapMode==='world'?`<div class="world-region-switch" aria-label="地図の表示範囲">${[['all','全体'],...WORLD_REGIONS.map(r=>[r,r])].map(([v,label])=>`<button type="button" data-world-region="${esc(v)}" class="${worldRegion===v?'active':''}">${esc(label)}</button>`).join('')}</div>`:''}
   <section class="map-wrap"><div id="map">地図を読み込み中…</div></section>
   ${mapMode==='world'?worldDirectory() : ''}
   <div class="legend"><span><i class="legend-dot owned"></i>所有</span><span><i class="legend-dot blank"></i>同日登録</span><span><i class="legend-dot empty-dot"></i>未取得</span>${mapMode==='japan'?'<span><i class="legend-dot excluded-dot"></i>居住県</span>':''}<span class="target-count">${mapMode==='japan'?'地域制覇で1.5倍':'全ての国は一律ポイント'}</span></div>
@@ -185,8 +187,8 @@ async function loadMap(){
   const el=document.querySelector('#map');if(!el)return;
   try{
     if(mapMode==='world'){await loadWorldMap(el);return;}
-    const res=await fetch(MAP_URL);if(!res.ok)throw new Error('map');
-    el.innerHTML=await res.text();
+    if(!japanSvgText){const res=await fetch(MAP_URL,{cache:'force-cache'});if(!res.ok)throw new Error('map');japanSvgText=await res.text();}
+    el.innerHTML=japanSvgText;
     const svg=el.querySelector('svg');if(!svg)throw new Error('svg');
     svg.querySelectorAll('path,line,polyline,polygon,rect,circle').forEach(n=>{
       if(!n.closest('.prefecture'))n.remove();
@@ -256,23 +258,65 @@ async function loadWorldMap(el){
   if(mapMode!=='world'||!el.isConnected)return;
   const directory=document.querySelector('.country-directory');if(directory)directory.outerHTML=worldDirectory();
   const width=1440,height=720,pad=12;
-  const project=(lon,lat)=>{
-    const [x,y]=naturalEarthPoint(lon,lat);
-    return [pad+x*(width-pad*2),pad+y*(height-pad*2)];
-  };
+  const project=(lon,lat)=>[(lon+180)/360*width,(90-Math.max(-89.5,Math.min(89.5,lat)))/180*height];
   const o=owners('world');
   const paths=worldFeatures.map(f=>{
     const code=countryCode(f),info=countryInfo(code);if(!info)return '';
-    const v=o[code],color=v?.type==='owned'?COLORS[db.players.find(p=>p.id===v.playerId)?.color]||'#f8f6f0':v?.type==='blank'?'#c9c8c2':'#f8f6f0';
+    const v=o[code],color=worldOwnerColor(v);
     const d=geometryPath(f.geometry,project);
-    return `<path class="world-country" data-country="${esc(code)}" d="${d}" fill="${color}" stroke="#aaa99f" stroke-width="1.05" vector-effect="non-scaling-stroke" fill-rule="evenodd" tabindex="0" role="button" aria-label="${esc(info.name)}"><title>${esc(info.name)}</title></path>`;
+    return `<path class="world-country" data-country="${esc(code)}" d="${d}" fill="${color}" stroke="#96958d" stroke-width=".58" vector-effect="non-scaling-stroke" fill-rule="evenodd" tabindex="0" role="button" aria-label="${esc(info.name)}"><title>${esc(info.name)}</title></path>`;
   }).join('');
   el.innerHTML=`<div class="world-map-tools"><button type="button" data-world-zoom="out" aria-label="縮小">−</button><button type="button" data-world-zoom="reset" aria-label="全体表示">全体</button><button type="button" data-world-zoom="in" aria-label="拡大">＋</button></div><svg id="world-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="世界地図">${paths}</svg><div class="map-gesture-hint">ドラッグで移動・ピンチで拡大</div>`;
   el.querySelectorAll('[data-country]').forEach(n=>{
     n.addEventListener('click',()=>showCountry(n.dataset.country));
     n.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showCountry(n.dataset.country)}});
   });
-  worldView={x:0,y:0,w:width,h:height,base:{x:0,y:0,w:width,h:height}};enableWorldGestures(el.querySelector('#world-svg'));
+  worldView={x:0,y:0,w:width,h:height,base:{x:0,y:0,w:width,h:height}};
+  enableWorldGestures(el.querySelector('#world-svg'));
+  if(worldRegion!=='all')fitWorldRegion(worldRegion);
+}
+function worldOwnerColor(v){
+  if(v?.type==='owned'){
+    const player=db.players.find(p=>p.id===v.playerId);
+    return player?COLORS[player.color]:'#fffdf8';
+  }
+  return v?.type==='blank'?'#c9c8c2':'#fffdf8';
+}
+function updateMapColors(){
+  if(route!=='map')return;
+  if(mapMode==='world'){
+    const o=owners('world');
+    document.querySelectorAll('#world-svg .world-country').forEach(path=>{
+      path.setAttribute('fill',worldOwnerColor(o[path.dataset.country]));
+    });
+  }else{
+    const svg=document.querySelector('#map svg');
+    if(svg)styleMap(svg);
+  }
+}
+function fitWorldRegion(region){
+  if(!worldFeatures||!worldView)return;
+  if(region==='all'){
+    worldRegion='all';setWorldView(0,0,1440,720);return;
+  }
+  const selected=worldFeatures.filter(f=>countryInfo(countryCode(f))?.region===region);
+  const pts=[];
+  const walk=v=>{
+    if(Array.isArray(v)&&typeof v[0]==='number'&&typeof v[1]==='number')pts.push(v);
+    else if(Array.isArray(v))v.forEach(walk);
+  };
+  selected.forEach(f=>walk(f.geometry?.coordinates));
+  if(!pts.length)return;
+  const xs=pts.map(p=>(p[0]+180)/360*1440),ys=pts.map(p=>(90-Math.max(-89.5,Math.min(89.5,p[1])))/180*720);
+  let minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
+  const padX=Math.max(35,(maxX-minX)*.09),padY=Math.max(25,(maxY-minY)*.12);
+  minX=Math.max(0,minX-padX);maxX=Math.min(1440,maxX+padX);
+  minY=Math.max(0,minY-padY);maxY=Math.min(720,maxY+padY);
+  let w=maxX-minX,h=maxY-minY;
+  const ratio=2;
+  if(w/h>ratio)h=w/ratio;else w=h*ratio;
+  const cx=(minX+maxX)/2,cy=(minY+maxY)/2;
+  worldRegion=region;setWorldView(cx-w/2,cy-h/2,w,h);
 }
 function worldDirectory(){
   const list=worldCatalog.length?worldCatalog:[];
@@ -464,7 +508,8 @@ document.addEventListener('click',async e=>{
   const wc=e.target.closest('[data-record-country]');if(wc){selectedPref=wc.dataset.recordCountry;closeSheet();route='record';render();return}
   const country=e.target.closest('.country-result');if(country){showCountry(country.dataset.country);return}
   if(e.target.id==='country-more'){const q=document.querySelector('#country-search');if(q)q.value='';const region=document.querySelector('#country-region');if(region)region.value='';const results=document.querySelector('#country-results');if(results)results.innerHTML=renderCountryResults(worldCatalog);e.target.hidden=true;return}
-  if(e.target.matches('[data-world-zoom]')){const action=e.target.dataset.worldZoom;applyWorldZoom(action==='in'?1.45:action==='out'?1/1.45:1);if(action==='reset'){const svg=document.querySelector('#world-svg');if(svg)svg.setAttribute('viewBox','0 0 1440 720');if(worldView)worldView={...worldView,x:0,y:0,w:1440,h:720};}return}
+  if(e.target.matches('[data-world-zoom]')){const action=e.target.dataset.worldZoom;if(action==='reset'){fitWorldRegion(worldRegion)}else applyWorldZoom(action==='in'?1.45:1/1.45);return}
+  const regionBtn=e.target.closest('[data-world-region]');if(regionBtn){worldRegion=regionBtn.dataset.worldRegion;document.querySelectorAll('[data-world-region]').forEach(b=>b.classList.toggle('active',b===regionBtn));fitWorldRegion(worldRegion);return}
   const r=e.target.closest('[data-route]');if(r){route=r.dataset.route;selectedPref='';render();return}
   if(e.target.closest('[data-close]')){closeSheet();return}
   const pl=e.target.closest('[data-player]');if(pl){showPlayer(pl.dataset.player);return}
@@ -492,7 +537,7 @@ ${err.message}`)}
 document.addEventListener('input',e=>{if(e.target.closest('#record-form'))updateRecordButton();if(e.target.id==='country-search')refreshCountryDirectory()});
 document.addEventListener('change',e=>{if(e.target.id==='country-region')refreshCountryDirectory()});
 document.addEventListener('change',e=>{if(e.target.id==='record-photo')handlePhotoChange(e.target);if(e.target.closest('#record-form'))setTimeout(updateRecordButton,0)});
-setInterval(async()=>{if(document.hidden||loading||saveLock)return;try{await refresh();if(route==='map'||route==='history')render()}catch{}},5000);
-document.addEventListener('visibilitychange',async()=>{if(!document.hidden&&!loading&&!saveLock){try{await refresh();render()}catch{}}});
+setInterval(async()=>{if(document.hidden||loading||saveLock)return;try{await refresh();if(route==='map')updateMapColors();else if(route==='history')render()}catch{}},15000);
+document.addEventListener('visibilitychange',async()=>{if(!document.hidden&&!loading&&!saveLock){try{await refresh();if(route==='map')updateMapColors();else render()}catch{}}});
 if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 bootstrap();
