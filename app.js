@@ -175,7 +175,7 @@ function mapScreen(){
   const count=mapMode==='japan'?47-excluded().size:194;
   return `<header class="topbar"><div class="brand-lockup"><div class="brand-mark">旅</div><div><div class="eyebrow">旅の記録を、仲間と楽しむ</div><div class="game-logo">ムラノ旅行記</div></div></div><div class="map-switch"><button class="${mapMode==='japan'?'selected':''}" data-map-mode="japan">日本</button><button class="${mapMode==='world'?'selected':''}" data-map-mode="world">世界</button></div></header>
   <section class="map-intro"><div><span class="section-kicker">YOUR TRAVEL ATLAS</span><h1>${mapMode==='japan'?'日本の旅を、塗り重ねよう':'世界の旅を、地図に刻もう'}</h1><p>${mapMode==='japan'?'47都道府県の旅の記録と領土をひと目で。':'世界194か国の旅の記録と領土をひと目で。'}</p></div><div class="atlas-count"><strong>${count}</strong><span>${mapMode==='japan'?'都道府県':'か国'}</span></div></section>
-  ${mapMode==='world'?`<div class="world-region-switch" aria-label="地図の表示範囲">${[['all','全体'],...WORLD_REGIONS.map(r=>[r,r])].map(([v,label])=>`<button type="button" data-world-region="${esc(v)}" class="${worldRegion===v?'active':''}">${esc(label)}</button>`).join('')}</div>`:''}
+  ${mapMode==='world'?`<div class="world-region-switch" aria-label="表示する地域">${[['all','世界全体'],...WORLD_REGIONS.map(r=>[r,r])].map(([v,label])=>`<button type="button" data-world-region="${esc(v)}" class="${worldRegion===v?'active':''}" aria-pressed="${worldRegion===v?'true':'false'}">${esc(label)}</button>`).join('')}</div>`:''}
   <section class="map-wrap"><div id="map">地図を読み込み中…</div></section>
   ${mapMode==='world'?worldDirectory() : ''}
   <div class="legend"><span><i class="legend-dot owned"></i>所有</span><span><i class="legend-dot blank"></i>同日登録</span><span><i class="legend-dot empty-dot"></i>未取得</span>${mapMode==='japan'?'<span><i class="legend-dot excluded-dot"></i>居住県</span>':''}<span class="target-count">${mapMode==='japan'?'地域制覇で1.5倍':'全ての国は一律ポイント'}</span></div>
@@ -257,7 +257,7 @@ async function loadWorldMap(el){
   await ensureWorldData();
   if(mapMode!=='world'||!el.isConnected)return;
   const directory=document.querySelector('.country-directory');if(directory)directory.outerHTML=worldDirectory();
-  el.innerHTML=`<div class="world-map-tools"><button type="button" data-world-zoom="out" aria-label="縮小">−</button><button type="button" data-world-zoom="reset" aria-label="表示範囲をリセット">全体</button><button type="button" data-world-zoom="in" aria-label="拡大">＋</button></div><svg id="world-svg" viewBox="0 0 1440 720" role="img" aria-label="世界地図"></svg><div class="map-gesture-hint">ドラッグで移動・ピンチで拡大</div>`;
+  el.innerHTML=`<svg id="world-svg" viewBox="0 0 1440 720" role="img" aria-label="世界地図"></svg><div class="map-gesture-hint">ドラッグで移動・ピンチで拡大</div>`;
   const svg=el.querySelector('#world-svg');
   enableWorldGestures(svg);
   renderWorldRegionPaths(worldRegion);
@@ -281,13 +281,49 @@ function updateMapColors(){
     if(svg)styleMap(svg);
   }
 }
+const WORLD_REGION_CODESETS={
+  'アジア':new Set(('AFG ARM AZE BHR BGD BTN BRN KHM CHN CYP GEO IND IDN IRN IRQ ISR JPN JOR KAZ KWT KGZ LAO LBN MYS MDV MNG MMR NPL PRK OMN PAK PSE PHL QAT SAU SGP KOR LKA SYR TWN TJK THA TLS TUR TKM ARE UZB VNM YEM').split(' ')),
+  'ヨーロッパ':new Set(('ALB AND AUT BLR BEL BIH BGR HRV CZE DNK EST FIN FRA DEU GRC HUN ISL IRL ITA LVA LIE LTU LUX MLT MDA MCO MNE NLD MKD NOR POL PRT ROU RUS SMR SRB SVK SVN ESP SWE CHE UKR GBR VAT').split(' ')),
+  'アフリカ':new Set(('DZA AGO BEN BWA BFA BDI CPV CMR CAF TCD COM COG COD CIV DJI EGY GNQ ERI SWZ ETH GAB GMB GHA GIN GNB KEN LSO LBR LBY MDG MWI MLI MRT MUS MAR MOZ NAM NER NGA RWA STP SEN SYC SLE SOM ZAF SSD SDN TZA TGO TUN UGA ZMB ZWE').split(' ')),
+  '北アメリカ':new Set(('ATG BHS BRB BLZ CAN CRI CUB DMA DOM SLV GRD GTM HTI HND JAM MEX NIC PAN KNA LCA VCT TTO USA').split(' ')),
+  '南アメリカ':new Set(('ARG BOL BRA CHL COL ECU GUY PRY PER SUR URY VEN').split(' ')),
+  'オセアニア':new Set(('AUS FJI KIR MHL FSM NRU NZL PLW PNG WSM SLB TON TUV VUT').split(' '))
+};
+function normalizeWorldRegion(value){
+  const v=String(value||'').trim().toLowerCase();
+  const aliases={
+    'asia':'アジア','eastern asia':'アジア','south-eastern asia':'アジア','southern asia':'アジア','western asia':'アジア',
+    'europe':'ヨーロッパ','eastern europe':'ヨーロッパ','western europe':'ヨーロッパ','southern europe':'ヨーロッパ','northern europe':'ヨーロッパ',
+    'africa':'アフリカ','eastern africa':'アフリカ','western africa':'アフリカ','northern africa':'アフリカ','southern africa':'アフリカ','middle africa':'アフリカ',
+    'north america':'北アメリカ','northern america':'北アメリカ','central america':'北アメリカ','caribbean':'北アメリカ',
+    'south america':'南アメリカ','latin america':'南アメリカ',
+    'oceania':'オセアニア','australia and new zealand':'オセアニア','melanesia':'オセアニア','micronesia':'オセアニア','polynesia':'オセアニア'
+  };
+  if(WORLD_REGIONS.includes(value))return value;
+  return aliases[v]||'';
+}
+function regionForWorldCountry(code,feature){
+  const info=countryInfo(code);
+  const raw=info?.region||feature?.properties?.CONTINENT||feature?.properties?.continent||feature?.properties?.REGION_UN||'';
+  const normalized=normalizeWorldRegion(raw);
+  if(normalized)return normalized;
+  return WORLD_REGIONS.find(r=>WORLD_REGION_CODESETS[r].has(code))||'';
+}
 function renderWorldRegionPaths(region){
   const svg=document.querySelector('#world-svg');
   if(!svg||!worldFeatures)return;
   const selected=region==='all'
     ? worldFeatures.filter(f=>!WORLD_EXCLUDED.has(countryCode(f))&&countryInfo(countryCode(f)))
-    : worldFeatures.filter(f=>!WORLD_EXCLUDED.has(countryCode(f))&&countryInfo(countryCode(f))?.region===region);
-  if(!selected.length)return;
+    : worldFeatures.filter(f=>{
+        const code=countryCode(f);
+        return code&&!WORLD_EXCLUDED.has(code)&&countryInfo(code)&&regionForWorldCountry(code,f)===region;
+      });
+  if(!selected.length){
+    svg.innerHTML='';
+    svg.setAttribute('aria-label',`${region}の国境データがありません`);
+    worldView=null;
+    return;
+  }
 
   // 地域ごとに経度の中心を取り直し、日付変更線付近の島国も近い位置に描画する
   const lonValues=[];
@@ -549,7 +585,7 @@ document.addEventListener('click',async e=>{
   const country=e.target.closest('.country-result');if(country){showCountry(country.dataset.country);return}
   if(e.target.id==='country-more'){const q=document.querySelector('#country-search');if(q)q.value='';const region=document.querySelector('#country-region');if(region)region.value='';const results=document.querySelector('#country-results');if(results)results.innerHTML=renderCountryResults(worldCatalog);e.target.hidden=true;return}
   if(e.target.matches('[data-world-zoom]')){const action=e.target.dataset.worldZoom;if(action==='reset'){fitWorldRegion(worldRegion)}else applyWorldZoom(action==='in'?1.45:1/1.45);return}
-  const regionBtn=e.target.closest('[data-world-region]');if(regionBtn){worldRegion=regionBtn.dataset.worldRegion;document.querySelectorAll('[data-world-region]').forEach(b=>b.classList.toggle('active',b===regionBtn));fitWorldRegion(worldRegion);return}
+  const regionBtn=e.target.closest('[data-world-region]');if(regionBtn){worldRegion=regionBtn.dataset.worldRegion;document.querySelectorAll('[data-world-region]').forEach(b=>{const active=b===regionBtn;b.classList.toggle('active',active);b.setAttribute('aria-pressed',active?'true':'false')});fitWorldRegion(worldRegion);return}
   const r=e.target.closest('[data-route]');if(r){route=r.dataset.route;selectedPref='';render();return}
   if(e.target.closest('[data-close]')){closeSheet();return}
   const pl=e.target.closest('[data-player]');if(pl){showPlayer(pl.dataset.player);return}
