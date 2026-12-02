@@ -1,4 +1,4 @@
-const CACHE='murano-travel-v4-6';
+const CACHE='murano-travel-v4-7';
 const CORE=['./','./index.html','./styles.css','./app.js','./config.js','./world-countries.json','./icon.svg','./manifest.webmanifest'];
 
 self.addEventListener('install',event=>{
