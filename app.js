@@ -4,9 +4,11 @@ const SB_URL=CFG.supabaseUrl;
 const SB_KEY=CFG.supabasePublishableKey;
 const COLORS={red:'#d66b63',blue:'#5d83b8',green:'#5d987b',yellow:'#d4a84f',purple:'#9275aa',orange:'#d88952'};
 const COLOR_NAMES={red:'コーラル',blue:'ブルー',green:'グリーン',yellow:'ゴールド',purple:'パープル',orange:'アンバー'};
-const WORLD_URL='https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson';
+const WORLD_URL='https://raw.githubusercontent.com/datasets/geo-countries/main/data/countries.geojson';
+const WORLD_CATALOG_URL='./world-countries.json';
 const WORLD_EXCLUDED=new Set(['JPN']);
-let mapMode='japan'; let worldFeatures=null;
+const WORLD_REGIONS=['アジア','ヨーロッパ','アフリカ','北アメリカ','南アメリカ','オセアニア'];
+let mapMode='japan'; let worldFeatures=null; let worldCatalog=[]; let worldView=null;
 const REGIONS=['北海道','東北','関東','中部','近畿','中国','四国','九州・沖縄'];
 const PREFS=[
 ['01','北海道','北海道'],['02','青森県','東北'],['03','岩手県','東北'],['04','宮城県','東北'],['05','秋田県','東北'],['06','山形県','東北'],['07','福島県','東北'],
@@ -54,8 +56,9 @@ function ensurePlayers(){
 }
 async function bootstrap(){
   if(loading)return;
-  loading=true;setSync('同期中…');
+  loading=true;
   try{
+    await loadWorldCatalog().catch(()=>{});
     let games=await select('murano_travel_games','select=*&order=created_at.asc&limit=1');
     if(!games.length)games=await insert('murano_travel_games',gameDefaults());
     db.game=games[0];
@@ -73,16 +76,15 @@ async function bootstrap(){
     db.players=players.slice(0,6);
     db.stays=await select('murano_travel_stays',`select=*&game_id=eq.${db.game.id}&order=stay_date.asc,created_at.asc`);
     db.settlements=await select('murano_travel_settlements',`select=*&game_id=eq.${db.game.id}&order=settled_at.asc`);
-    setSync('Supabaseと同期済み','ok');render();
+    render();
   }catch(e){
-    console.error(e);setSync('Supabaseに接続できません。SQLを先に実行してください。','err');
-    renderError(e);
+    console.error(e);renderError(e);
   }finally{loading=false}
 }
 function setSync(t,c=''){const el=document.querySelector('.sync-status');if(el){el.textContent=t;el.className=`sync-status ${c}`}}
 function renderError(e){
   if(document.querySelector('#app')?.innerHTML.includes('screen-title'))return;
-  document.querySelector('#app').innerHTML=`<main class="app"><h1 class="screen-title">接続エラー</h1><p class="screen-sub">Supabaseのテーブル設定を確認してください。</p><div class="notice">${esc(e.message)}<br><br>同梱の <b>supabase-migration.sql</b> をSupabaseのSQL Editorで実行してください。</div></main>`;
+  document.querySelector('#app').innerHTML=`<main class="app"><section class="error-card"><h1>ただいま表示できません</h1><p>時間をおいて、もう一度お試しください。</p><button class="primary" onclick="location.reload()">再読み込み</button></section></main>`;
 }
 function excluded(){return new Set(db.players.map(p=>p.residence_prefecture).filter(Boolean))}
 function recordMode(s){return s.map_type||'japan'}
@@ -157,13 +159,14 @@ function render(){
 }
 function mapScreen(){
   const completed=mapMode==='japan'?db.players.flatMap(p=>completedRegions(p.id).map(r=>({p,r}))):[];
-  const count=mapMode==='japan'?47-excluded().size:(worldFeatures||[]).filter(f=>{const c=countryCode(f);return c&&!WORLD_EXCLUDED.has(c)}).length;
-  return `<header class="topbar"><div class="brand-lockup"><div class="brand-mark">旅</div><div><div class="eyebrow">TRAVEL JOURNAL & TERRITORY GAME</div><div class="game-logo">ムラノ旅行記</div></div></div><div class="sync-status ok">Supabaseと同期済み</div><div class="map-switch"><button class="${mapMode==='japan'?'selected':''}" data-map-mode="japan">日本</button><button class="${mapMode==='world'?'selected':''}" data-map-mode="world">世界</button></div></header>
-  <section class="map-intro"><div><span class="section-kicker">YOUR TRAVEL ATLAS</span><h1>${mapMode==='japan'?'日本の旅を、塗り重ねよう':'世界へ、旅の足跡を広げよう'}</h1><p>${mapMode==='japan'?'47都道府県の旅の記録と領土をひと目で。':'国ごとの旅の記録。日本は対象外です。'}</p></div><div class="atlas-count"><strong>${count}</strong><span>${mapMode==='japan'?'都道府県':'COUNTRIES'}</span></div></section>
+  const count=mapMode==='japan'?47-excluded().size:194;
+  return `<header class="topbar"><div class="brand-lockup"><div class="brand-mark">旅</div><div><div class="eyebrow">旅の記録を、仲間と楽しむ</div><div class="game-logo">ムラノ旅行記</div></div></div><div class="map-switch"><button class="${mapMode==='japan'?'selected':''}" data-map-mode="japan">日本</button><button class="${mapMode==='world'?'selected':''}" data-map-mode="world">世界</button></div></header>
+  <section class="map-intro"><div><span class="section-kicker">YOUR TRAVEL ATLAS</span><h1>${mapMode==='japan'?'日本の旅を、塗り重ねよう':'世界へ、旅の足跡を広げよう'}</h1><p>${mapMode==='japan'?'47都道府県の旅の記録と領土をひと目で。':'世界194か国の旅の記録と領土をひと目で。'}</p></div><div class="atlas-count"><strong>${count}</strong><span>${mapMode==='japan'?'都道府県':'か国'}</span></div></section>
   <section class="map-wrap"><div id="map">地図を読み込み中…</div></section>
+  ${mapMode==='world'?worldDirectory() : ''}
   <div class="legend"><span><i class="legend-dot owned"></i>所有</span><span><i class="legend-dot blank"></i>同日登録</span><span><i class="legend-dot empty-dot"></i>未取得</span>${mapMode==='japan'?'<span><i class="legend-dot excluded-dot"></i>居住県</span>':''}<span class="target-count">${mapMode==='japan'?'地域制覇で1.5倍':'全ての国は一律ポイント'}</span></div>
   ${completed.length?`<section class="conquest-strip"><strong>地域統一ボーナス</strong>${completed.map(({p,r})=>`<span class="conquest-chip"><i style="background:${COLORS[p.color]}"></i>${esc(p.name)}・${r} <b>1.5倍</b></span>`).join('')}</section>`:''}
-  <section class="players">${db.players.map(p=>`<button class="player" data-player="${p.id}"><span class="player-mark" style="--player-color:${COLORS[p.color]}"></span><span class="player-body"><span class="player-name">${esc(p.name)}</span><span class="player-label">TRAVEL SCORE</span><strong>${pointsFor(p.id)}<small> PT</small></strong><span class="player-count">${countOwned(p.id)}${mapMode==='japan'?'県':'か国'}</span></span><span class="player-index">${COLOR_NAMES[p.color]}</span></button>`).join('')}</section>`;
+  <section class="players">${db.players.map(p=>`<button class="player" data-player="${p.id}"><span class="player-mark" style="--player-color:${COLORS[p.color]}"></span><span class="player-body"><span class="player-name">${esc(p.name)}</span><span class="player-label">ポイント</span><strong>${pointsFor(p.id)}<small> PT</small></strong><span class="player-count">${countOwned(p.id)}${mapMode==='japan'?'県':'か国'}</span></span><span class="player-index">${COLOR_NAMES[p.color]}</span></button>`).join('')}</section>`;
 }
 
 async function loadMap(){
@@ -173,7 +176,6 @@ async function loadMap(){
     const res=await fetch(MAP_URL);if(!res.ok)throw new Error('map');
     el.innerHTML=await res.text();
     const svg=el.querySelector('svg');if(!svg)throw new Error('svg');
-    // 地図イラスト上の謎の線・装飾線を除去し、都道府県の形だけを残す。
     svg.querySelectorAll('path,line,polyline,polygon,rect,circle').forEach(n=>{
       if(!n.closest('.prefecture'))n.remove();
     });
@@ -183,19 +185,99 @@ async function loadMap(){
       g.setAttribute('tabindex','0');g.setAttribute('role','button');g.setAttribute('aria-label',PREF[code]?.name||'都道府県');
       g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showPref(code)}})
     });
-  }catch{el.innerHTML='<div class="notice">地図データを読み込めませんでした。通信環境を確認してください。</div>'}
+  }catch(e){el.innerHTML='<div class="map-error">地図を表示できませんでした。時間をおいて再度お試しください。</div>'}
+}
+async function loadWorldCatalog(){
+  if(worldCatalog.length)return worldCatalog;
+  const c=await fetch(WORLD_CATALOG_URL);if(!c.ok)throw new Error('country catalog');
+  worldCatalog=(await c.json()).countries.filter(x=>x.code!=='JPN');
+  return worldCatalog;
+}
+async function ensureWorldData(){
+  await loadWorldCatalog();
+  if(!worldFeatures){
+    const r=await fetch(WORLD_URL);if(!r.ok)throw new Error('world map');
+    const g=await r.json();worldFeatures=g.features||[];
+  }
+  const allowed=new Set(worldCatalog.map(x=>x.code));
+  worldFeatures=worldFeatures.filter(f=>allowed.has(countryCode(f)));
+}
+function naturalEarthPoint(lon,lat){
+  const lambda=lon*Math.PI/180,phi=lat*Math.PI/180;
+  const x=0.8707*lambda*(0.5+Math.sqrt(Math.max(0,1-Math.cos(phi))));
+  const y=1.007226*phi;
+  return [x,y];
+}
+function geometryPath(geometry,project,width,height){
+  const rings=[];
+  const addRing=ring=>{
+    let d='',prev=null;
+    for(const point of ring){
+      const [x,y]=project(point[0],point[1]);
+      const split=prev&&Math.abs(point[0]-prev[0])>180;
+      d+=`${!prev||split?'M':'L'}${x.toFixed(2)},${y.toFixed(2)} `;
+      prev=point;
+    }
+    if(d)d+='Z ';rings.push(d);
+  };
+  const addPolygon=poly=>poly.forEach(addRing);
+  if(geometry.type==='Polygon')addPolygon(geometry.coordinates);
+  else if(geometry.type==='MultiPolygon')geometry.coordinates.forEach(addPolygon);
+  return rings.join('');
 }
 async function loadWorldMap(el){
-  if(!worldFeatures){const r=await fetch(WORLD_URL);if(!r.ok)throw new Error('world map');const g=await r.json();worldFeatures=g.features||[];}
-  const width=1000,height=500,project=([lon,lat])=>[((lon+180)/360)*width,((90-lat)/180)*height];
-  const ringPath=ring=>{let d='',prev=null;for(const pt of ring){const [x,y]=project(pt),move=!prev||Math.abs(pt[0]-prev[0])>180;d+=`${move?'M':'L'}${x.toFixed(1)},${y.toFixed(1)} `;prev=pt;}return d+'Z';};
-  const polyPath=poly=>poly.map(ringPath).join(' ');
-  const pathFor=geom=>geom.type==='Polygon'?polyPath(geom.coordinates):geom.type==='MultiPolygon'?geom.coordinates.map(polyPath).join(' '):'';
+  await ensureWorldData();
+  const directory=document.querySelector('.country-directory');if(directory)directory.outerHTML=worldDirectory();
+  const width=1200,height=620,pad=18;
+  const project=(lon,lat)=>{
+    const [x,y]=naturalEarthPoint(lon,Math.max(-85,Math.min(85,lat)));
+    const sx=(x+2.75)/(5.5)*(width-pad*2)+pad;
+    const sy=(1.58-y)/(3.16)*(height-pad*2)+pad;
+    return [sx,sy];
+  };
   const o=owners('world');
-  el.innerHTML=`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="世界地図">${worldFeatures.map(f=>{const code=countryCode(f);if(!code||WORLD_EXCLUDED.has(code))return '';const v=o[code],color=v?.type==='owned'?COLORS[db.players.find(p=>p.id===v.playerId)?.color]||'#e7e3da':v?.type==='blank'?'#b9b8b2':'#f8f6f0';return `<path data-country="${esc(code)}" d="${pathFor(f.geometry)}" fill="${color}" stroke="#b9b5aa" stroke-width=".8" vector-effect="non-scaling-stroke"><title>${esc(f.properties.ADMIN||f.properties.name||code)}</title></path>`}).join('')}</svg>`;
-  el.querySelectorAll('[data-country]').forEach(n=>n.addEventListener('click',()=>showCountry(n.dataset.country)));
+  const paths=worldFeatures.map(f=>{
+    const code=countryCode(f),info=countryInfo(code);if(!info)return '';
+    const v=o[code],color=v?.type==='owned'?COLORS[db.players.find(p=>p.id===v.playerId)?.color]||'#f8f6f0':v?.type==='blank'?'#c9c8c2':'#f8f6f0';
+    const d=geometryPath(f.geometry,project,width,height);
+    return `<path class="world-country" data-country="${esc(code)}" d="${d}" fill="${color}" stroke="#aaa99f" stroke-width="1.05" vector-effect="non-scaling-stroke" fill-rule="evenodd" tabindex="0" role="button" aria-label="${esc(info.name)}"><title>${esc(info.name)}</title></path>`;
+  }).join('');
+  el.innerHTML=`<div class="world-map-tools"><button type="button" data-world-zoom="out" aria-label="縮小">−</button><button type="button" data-world-zoom="reset" aria-label="全体表示">全体</button><button type="button" data-world-zoom="in" aria-label="拡大">＋</button></div><svg id="world-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="世界地図">${paths}</svg>`;
+  el.querySelectorAll('[data-country]').forEach(n=>{
+    n.addEventListener('click',()=>showCountry(n.dataset.country));
+    n.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showCountry(n.dataset.country)}});
+  });
+  worldView={x:0,y:0,w:width,h:height,base:{x:0,y:0,w:width,h:height}};
 }
-function showCountry(code){const v=owners('world')[code]||{},p=db.players.find(x=>x.id===v.playerId);openSheet(`<button class="sheet-close" data-close>×</button><h2>${esc(territoryName(code,'world'))}</h2><div class="row"><span class="label">状態</span><b>${v.type==='owned'?`${esc(p?.name||'')}が所有`:v.type==='blank'?'同日登録・ブランク':'未取得'}</b></div>${v.date?`<div class="row"><span class="label">登録日</span><b>${v.date}</b></div>`:''}<button class="primary" data-record-country="${esc(code)}">＋ この国の旅行を記録</button>`)}
+function worldDirectory(){
+  const list=worldCatalog.length?worldCatalog:[];
+  return `<section class="country-directory"><div class="directory-head"><div><span class="section-kicker">COUNTRY INDEX</span><h2>国から探す</h2></div><span class="directory-count">194か国</span></div><input id="country-search" type="search" placeholder="国名で検索" aria-label="国名で検索"><select id="country-region" aria-label="地域で絞り込む"><option value="">すべての地域</option>${WORLD_REGIONS.map(r=>`<option value="${r}">${r}</option>`).join('')}</select><div id="country-results" class="country-results">${renderCountryResults(list.slice(0,18))}</div><button class="secondary country-more" id="country-more" type="button">さらに表示</button></section>`;
+}
+function renderCountryResults(items){
+  return items.map(c=>`<button type="button" class="country-result" data-country="${c.code}"><span>${esc(c.name)}</span><small>${c.region}</small></button>`).join('')||'<p class="empty">該当する国がありません。</p>';
+}
+function refreshCountryDirectory(){
+  const results=document.querySelector('#country-results');if(!results)return;
+  const q=(document.querySelector('#country-search')?.value||'').trim().toLocaleLowerCase();
+  const region=document.querySelector('#country-region')?.value||'';
+  const filtered=worldCatalog.filter(c=>(!region||c.region===region)&&(!q||c.name.toLocaleLowerCase().includes(q)||c.nameEn.toLocaleLowerCase().includes(q)||c.code.toLowerCase().includes(q)));
+  results.innerHTML=renderCountryResults(filtered.slice(0,194));
+  const more=document.querySelector('#country-more');if(more)more.hidden=filtered.length<=18;
+}
+function showCountry(code){
+  const info=countryInfo(code);if(!info)return;
+  const v=owners('world')[code]||{},p=db.players.find(x=>x.id===v.playerId);
+  const visits=modeStays('world').filter(s=>recordCode(s)===code).length;
+  openSheet(`<button class="sheet-close" data-close>×</button><span class="section-kicker">${info.region} · ${info.alpha2}</span><h2>${esc(info.name)}</h2><div class="row"><span class="label">領土</span><b>${v.type==='owned'?`${esc(p?.name||'')}が所有`:v.type==='blank'?'同日登録・未確定':'未取得'}</b></div>${v.date?`<div class="row"><span class="label">最新の訪問日</span><b>${v.date}</b></div>`:''}<div class="row"><span class="label">旅行記録</span><b>${visits}件</b></div><div class="row"><span class="label">首都</span><b>${esc(info.capital||'—')}</b></div><div class="row"><span class="label">通貨</span><b>${esc(info.currency||'—')}</b></div><div class="row"><span class="label">公用語等</span><b>${esc(info.languages||'—')}</b></div><div class="row"><span class="label">獲得ポイント</span><b>10 PT</b></div><button class="primary" data-record-country="${esc(code)}">＋ この国の旅行を記録</button>`);
+}
+function applyWorldZoom(factor){
+  const svg=document.querySelector('#world-svg');if(!svg||!worldView)return;
+  const v=worldView,centerX=v.x+v.w/2,centerY=v.y+v.h/2;
+  const w=Math.max(280,Math.min(1200,v.w/factor)),h=w*(620/1200);
+  v.w=w;v.h=h;v.x=centerX-w/2;v.y=centerY-h/2;
+  v.x=Math.max(0,Math.min(1200-v.w,v.x));v.y=Math.max(0,Math.min(620-v.h,v.y));
+  svg.setAttribute('viewBox',`${v.x} ${v.y} ${v.w} ${v.h}`);
+}
 function styleMap(svg){
   const o=owners();
   svg.querySelectorAll('.prefecture').forEach(g=>{
@@ -223,10 +305,10 @@ function showPlayer(pid){
 }
 function recordScreen(){
   const selected=selectedPref&&!excluded().has(selectedPref)?selectedPref:'';
-  return `<h1 class="screen-title">旅行を記録</h1><p class="screen-sub">${mapMode==='japan'?'旅行した都道府県':'訪れた国'}を1件ずつ記録します。</p>
+  return `<h1 class="screen-title">旅行を記録</h1><p class="screen-sub">${mapMode==='japan'?'旅行した都道府県':'訪れた国'}を記録します。</p>
   <form class="form" id="record-form" novalidate>
   <div class="field"><label for="record-player">プレイヤー（色）</label><select id="record-player" required>${db.players.map(p=>`<option value="${p.id}">${COLOR_NAMES[p.color]}（${esc(p.name)}）</option>`).join('')}</select></div>
-  <div class="field"><label for="record-pref">${mapMode==='japan'?'都道府県':'国・地域'}</label><select id="record-pref" required><option value="">選択してください</option>${mapMode==='japan'?PREFS.map(([c,n])=>`<option value="${c}" ${selected===c?'selected':''}>${n}</option>`).join(''):(worldFeatures||[]).filter(f=>{const c=countryCode(f);return c&&!WORLD_EXCLUDED.has(c)}).map(f=>{const c=countryCode(f);return `<option value="${c}" ${selected===c?'selected':''}>${esc(f.properties.ADMIN||f.properties.name||c)}</option>`}).join('')}</select></div>
+  <div class="field"><label for="record-pref">${mapMode==='japan'?'都道府県':'国・地域'}</label><select id="record-pref" required><option value="">選択してください</option>${mapMode==='japan'?PREFS.map(([c,n])=>`<option value="${c}" ${selected===c?'selected':''}>${n}</option>`).join(''):worldCatalog.slice().sort((x,y)=>x.name.localeCompare(y.name,'ja')).map(c=>`<option value="${c.code}" ${selected===c.code?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
   <div class="field"><label for="record-date">滞在日</label><input class="date-input" id="record-date" type="date" max="${today()}" value="${today()}" required></div>
   <div class="field"><label for="record-type">滞在種別</label><select id="record-type" required><option>食事</option><option>観光</option><option>宿泊</option><option>旅行</option><option>その他</option></select></div>
   <div class="field"><label>証拠写真 1枚</label><label class="file-picker"><span>写真ライブラリから選択</span><span id="photo-name">${esc(photoName||'未選択')}</span><input id="record-photo" type="file" accept="image/*" required></label><div id="photo-preview">${photoData?`<img class="preview" src="${photoData}" alt="プレビュー">`:''}</div></div>
@@ -280,18 +362,18 @@ async function refresh(){
 }
 function historyScreen(){
   const rows=[...db.stays].sort((a,b)=>`${b.stay_date}${b.created_at}`.localeCompare(`${a.stay_date}${a.created_at}`));
-  return `<h1 class="screen-title">旅行履歴</h1><p class="screen-sub">登録した滞在はここから削除できます。テスト時の再登録にも使えます。</p><div class="record-list">${rows.length?rows.map(s=>`<article class="record"><div class="record-head"><div><h3>${esc(territoryName(recordCode(s),recordMode(s)))}・${esc(db.players.find(p=>p.id===s.player_id)?.name||'')}</h3><small>${s.stay_date} / ${esc(s.stay_type)}</small></div><button class="danger" data-delete-stay="${s.id}">削除</button></div>${s.photo_path?`<img src="${s.photo_path}" alt="証拠写真">`:''}${s.comment?`<p>${esc(s.comment)}</p>`:''}</article>`).join(''):'<div class="empty">まだ旅行記録がありません。</div>'}</div>`;
+  return `<h1 class="screen-title">旅の記録</h1><div class="record-list">${rows.length?rows.map(s=>`<article class="record"><div class="record-head"><div><h3>${esc(territoryName(recordCode(s),recordMode(s)))}・${esc(db.players.find(p=>p.id===s.player_id)?.name||'')}</h3><small>${s.stay_date} / ${esc(s.stay_type)}</small></div><button class="danger" data-delete-stay="${s.id}">削除</button></div>${s.photo_path?`<img src="${s.photo_path}" alt="証拠写真">`:''}${s.comment?`<p>${esc(s.comment)}</p>`:''}</article>`).join(''):'<div class="empty">まだ旅行記録がありません。</div>'}</div>`;
 }
 function setupScreen(){
-  return `<h1 class="screen-title">プレイヤー登録・変更</h1><p class="screen-sub">最大6人の名前・居住県・色を設定します。</p>
-  <div class="setup-grid">${db.players.map((p,i)=>`<div class="player-setup"><div class="setup-color-title"><span class="color-dot" style="background:${COLORS[p.color]}"></span><strong>${COLOR_NAMES[p.color]}</strong><small>内部スロット ${i+1}</small><input data-p-name="${p.id}" value="${esc(p.name)}" aria-label="${COLOR_NAMES[p.color]}のプレイヤー名"></div>
+  return `<h1 class="screen-title">プレイヤー登録・変更</h1><p class="screen-sub">最大6人の名前・居住県・色を設定できます。</p>
+  <div class="setup-grid">${db.players.map((p,i)=>`<div class="player-setup"><div class="setup-color-title"><span class="color-dot" style="background:${COLORS[p.color]}"></span><strong>${COLOR_NAMES[p.color]}</strong><input data-p-name="${p.id}" value="${esc(p.name)}" aria-label="${COLOR_NAMES[p.color]}のプレイヤー名"></div>
   <select data-p-res="${p.id}" aria-label="${COLOR_NAMES[p.color]}の居住県"><option value="">居住県なし</option>${PREFS.map(([c,n])=>`<option value="${c}" ${p.residence_prefecture===c?'selected':''}>${n}</option>`).join('')}</select>
   <select class="color-select" data-p-color="${p.id}" aria-label="プレイヤーカラー">${Object.entries(COLOR_NAMES).map(([c,n])=>`<option value="${c}" ${p.color===c?'selected':''}>${n}</option>`).join('')}</select></div>`).join('')}</div>
   <button class="primary" id="save-players">保存する</button>`;
 }
 function adminScreen(){return `<h1 class="screen-title">ゲーム設定</h1><div class="admin-grid"><div class="metric"><span>登録した旅の記録</span><strong>${db.stays.length} 件</strong></div><div class="metric"><span>日本版ポイント</span><div class="settings-row"><label>居住地域 <input id="home-points" type="number" min="0" value="${db.game.home_points}"> pt</label><label>居住地域以外 <input id="other-points" type="number" min="0" value="${db.game.other_points}"> pt</label></div><button class="secondary" id="save-settings">設定を保存</button><p class="screen-sub compact">世界版は国ごとに一律10ポイントです。</p></div><button class="danger danger-full" id="reset-all">旅行記録をすべて削除</button></div>`;}
 
-function menuScreen(){return `<h1 class="screen-title">メニュー</h1><p class="screen-sub">ゲームの管理と登録をここから行います。</p><div class="menu-list"><button class="menu-item" data-route="setup">プレイヤー登録・変更 <span>›</span></button><button class="menu-item" data-route="rules">現在のルール <span>›</span></button><button class="menu-item" data-route="admin">管理者ページ <span>›</span></button></div>`}
+function menuScreen(){return `<h1 class="screen-title">メニュー</h1><div class="menu-list"><button class="menu-item" data-route="setup">プレイヤー登録・変更 <span>›</span></button><button class="menu-item" data-route="rules">現在のルール <span>›</span></button><button class="menu-item" data-route="admin">ゲーム設定 <span>›</span></button></div>`}
 function rulesScreen(){const rows=[['日本版','47都道府県が対象。居住県は対象外'],['日本版のポイント',`${db.game.home_points}pt（居住地域）／${db.game.other_points}pt（居住地域以外）`],['地域統一ボーナス','地域内の対象都道府県をすべて所有すると、その地域のポイントが1.5倍'],['世界版','日本を除く国単位で管理'],['世界版のポイント','全ての国で一律10pt。居住地ボーナス・地域統一ボーナスなし'],['領土の所有','同じ場所は最新の滞在日を採用。同日複数登録はブランク'],['旅行記録','プレイヤー・場所・滞在日・種別・証拠写真が必要'],['プレイヤー','最大6名。日本版と世界版で共通']];return `<h1 class="screen-title">ゲームルール</h1><p class="screen-sub">日本と世界、それぞれの旅のルール。</p><section class="rules-card">${rows.map(([k,v])=>`<div class="rule-row"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</section>`;}
 
 function openSheet(html){closeSheet();document.body.insertAdjacentHTML('beforeend',`<div class="modal-back"><section class="sheet">${html}</section></div>`)}
@@ -314,8 +396,11 @@ ${e.message}`)}
 async function resetAll(){if(!confirm('全プレイヤーの旅行記録を削除します。この操作は取り消せません。よろしいですか？'))return;try{await remove('murano_travel_stays',`game_id=eq.${db.game.id}`);await refresh();route='map';render();alert('旅行記録を削除しました。プレイヤー設定は保持しています。')}catch(e){alert(`削除に失敗しました。\n${e.message}`)}}
 
 document.addEventListener('click',async e=>{
-  const mm=e.target.closest('[data-map-mode]');if(mm){mapMode=mm.dataset.mapMode;selectedPref='';if(mapMode==='world'&&!worldFeatures){try{const res=await fetch(WORLD_URL);if(!res.ok)throw new Error('map');worldFeatures=(await res.json()).features||[]}catch{alert('世界地図データを読み込めませんでした。通信環境を確認してください。')}}render();return}
+  const mm=e.target.closest('[data-map-mode]');if(mm){mapMode=mm.dataset.mapMode;selectedPref='';if(mapMode==='world'){try{await ensureWorldData()}catch{alert('世界地図を読み込めませんでした。時間をおいて再度お試しください。')}}render();return}
   const wc=e.target.closest('[data-record-country]');if(wc){selectedPref=wc.dataset.recordCountry;closeSheet();route='record';render();return}
+  const country=e.target.closest('.country-result');if(country){showCountry(country.dataset.country);return}
+  if(e.target.id==='country-more'){const q=document.querySelector('#country-search');if(q)q.value='';const region=document.querySelector('#country-region');if(region)region.value='';const results=document.querySelector('#country-results');if(results)results.innerHTML=renderCountryResults(worldCatalog);e.target.hidden=true;return}
+  if(e.target.matches('[data-world-zoom]')){const action=e.target.dataset.worldZoom;applyWorldZoom(action==='in'?1.45:action==='out'?1/1.45:1);if(action==='reset'){const svg=document.querySelector('#world-svg');if(svg)svg.setAttribute('viewBox','0 0 1200 620');if(worldView)worldView={...worldView,x:0,y:0,w:1200,h:620};}return}
   const r=e.target.closest('[data-route]');if(r){route=r.dataset.route;selectedPref='';render();return}
   if(e.target.closest('[data-close]')){closeSheet();return}
   const pl=e.target.closest('[data-player]');if(pl){showPlayer(pl.dataset.player);return}
@@ -340,7 +425,8 @@ ${err.message}`)}
   
   if(e.target.id==='reset-all'){await resetAll();return}
 });
-document.addEventListener('input',e=>{if(e.target.closest('#record-form'))updateRecordButton()});
+document.addEventListener('input',e=>{if(e.target.closest('#record-form'))updateRecordButton();if(e.target.id==='country-search')refreshCountryDirectory()});
+document.addEventListener('change',e=>{if(e.target.id==='country-region')refreshCountryDirectory()});
 document.addEventListener('change',e=>{if(e.target.id==='record-photo')handlePhotoChange(e.target);if(e.target.closest('#record-form'))setTimeout(updateRecordButton,0)});
 setInterval(async()=>{if(document.hidden||loading||saveLock)return;try{await refresh();if(route==='map'||route==='history')render()}catch{}},5000);
 document.addEventListener('visibilitychange',async()=>{if(!document.hidden&&!loading&&!saveLock){try{await refresh();render()}catch{}}});
