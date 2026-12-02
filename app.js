@@ -406,8 +406,17 @@ function renderWorldRegionPaths(region){
   selected.forEach(f=>visit(f.geometry?.coordinates,countryCode(f)));
   if(!xs.length||!ys.length)return;
 
-  let minX=Math.min(...xs),maxX=Math.max(...xs);
-  let minY=Math.min(...ys),maxY=Math.max(...ys);
+  // Avoid spreading large GeoJSON coordinate arrays into Math.min/Math.max:
+  // this can exceed the JavaScript argument limit and abort map rendering.
+  let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+  for(let i=0;i<xs.length;i++){
+    if(xs[i]<minX)minX=xs[i];
+    if(xs[i]>maxX)maxX=xs[i];
+  }
+  for(let i=0;i<ys.length;i++){
+    if(ys[i]<minY)minY=ys[i];
+    if(ys[i]>maxY)maxY=ys[i];
+  }
   const padX=Math.max(14,(maxX-minX)*.055);
   const padY=Math.max(12,(maxY-minY)*.07);
   minX=Math.max(0,minX-padX);maxX=Math.min(1440,maxX+padX);
