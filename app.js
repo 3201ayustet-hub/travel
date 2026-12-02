@@ -228,29 +228,60 @@ function naturalEarthPoint(lon,lat){
   const clampedLat=Math.max(-89.5,Math.min(89.5,lat));
   return [(lon+180)/360,(90-clampedLat)/180];
 }
-function geometryPath(geometry,project){
-  const rings=[];
-  const addRing=ring=>{
-    if(!ring||ring.length<3)return;
-    let segments=[],segment=[],prev=null;
-    for(const point of ring){
-      if(prev&&Math.abs(point[0]-prev[0])>180){
-        if(segment.length>=3)segments.push(segment);
-        segment=[];
-      }
-      segment.push(point);prev=point;
+function geometryPath(geometry,project,center=0,clip={minX:0,maxX:1440,minY:0,maxY:720}){
+  const paths=[];
+  const clipEdge=(points,inside,intersect)=>{
+    const out=[];
+    if(!points.length)return out;
+    let prev=points[points.length-1],prevIn=inside(prev);
+    for(const cur of points){
+      const curIn=inside(cur);
+      if(curIn!==prevIn)out.push(intersect(prev,cur));
+      if(curIn)out.push(cur);
+      prev=cur;prevIn=curIn;
     }
-    if(segment.length>=3)segments.push(segment);
-    for(const part of segments){
-      let d='';
-      part.forEach((point,i)=>{const [x,y]=project(point[0],point[1]);d+=`${i?'L':'M'}${x.toFixed(2)},${y.toFixed(2)} `;});
-      rings.push(d+'Z');
+    return out;
+  };
+  const clipPolygon=points=>{
+    let p=points;
+    p=clipEdge(p,q=>q[0]>=clip.minX,(a,b)=>[clip.minX,a[1]+(b[1]-a[1])*(clip.minX-a[0])/(b[0]-a[0])]);
+    p=clipEdge(p,q=>q[0]<=clip.maxX,(a,b)=>[clip.maxX,a[1]+(b[1]-a[1])*(clip.maxX-a[0])/(b[0]-a[0])]);
+    p=clipEdge(p,q=>q[1]>=clip.minY,(a,b)=>[a[0]+(b[0]-a[0])*(clip.minY-a[1])/(b[1]-a[1]),clip.minY]);
+    p=clipEdge(p,q=>q[1]<=clip.maxY,(a,b)=>[a[0]+(b[0]-a[0])*(clip.maxY-a[1])/(b[1]-a[1]),clip.maxY]);
+    return p;
+  };
+  const addRing=ring=>{
+    if(!ring||ring.length<4)return;
+    // Unwrap each ring so consecutive points never jump across the
+    // antimeridian. Then render shifted copies and clip them to the map.
+    const unwrapped=[];
+    let previous=null;
+    for(const point of ring){
+      let lon=Number(point[0]),lat=Number(point[1]);
+      if(!Number.isFinite(lon)||!Number.isFinite(lat))continue;
+      if(previous===null){
+        while(lon-center>180)lon-=360;
+        while(lon-center< -180)lon+=360;
+      }else{
+        while(lon-previous>180)lon-=360;
+        while(lon-previous< -180)lon+=360;
+      }
+      unwrapped.push([lon,lat]);previous=lon;
+    }
+    if(unwrapped.length<4)return;
+    for(const shift of [-360,0,360]){
+      const projected=unwrapped.map(([lon,lat])=>project(lon+shift,lat));
+      const clipped=clipPolygon(projected);
+      if(clipped.length<3)continue;
+      let d=`M${clipped[0][0].toFixed(2)},${clipped[0][1].toFixed(2)} `;
+      for(let i=1;i<clipped.length;i++)d+=`L${clipped[i][0].toFixed(2)},${clipped[i][1].toFixed(2)} `;
+      paths.push(d+'Z');
     }
   };
   const addPolygon=poly=>poly.forEach(addRing);
   if(geometry?.type==='Polygon')addPolygon(geometry.coordinates);
   else if(geometry?.type==='MultiPolygon')geometry.coordinates.forEach(addPolygon);
-  return rings.join(' ');
+  return paths.join(' ');
 }
 function removeLegacyWorldZoomControls(){
   const selectors='.world-map-tools,[data-world-zoom],.map-zoom-controls,.map-zoom,.zoom-controls';
@@ -266,7 +297,7 @@ function removeLegacyWorldZoomControls(){
     style.id='murano-hide-world-zoom-controls';
     style.textContent=`
       .world-map-tools,[data-world-zoom],.map-zoom-controls,.map-zoom,.zoom-controls{display:none!important}
-      #world-svg{display:block;width:100%;height:100%;touch-action:none;overflow:visible}
+      #world-svg{display:block;width:100%;height:100%;touch-action:none;overflow:hidden}
       #world-svg .world-country{stroke:#96958d;stroke-width:.28;vector-effect:non-scaling-stroke}
     `;
     document.head.appendChild(style);
@@ -349,10 +380,8 @@ function worldX(lon,center){
 function renderWorldRegionPaths(region){
   const svg=document.querySelector('#world-svg');
   if(!svg||!worldFeatures)return;
-
-  // Always calculate from the original GeoJSON. Never inherit the previous
-  // region's zoom, pan, center, or viewBox.
   worldView=null;
+
   const selected=region==='all'
     ? worldFeatures.filter(f=>!WORLD_EXCLUDED.has(countryCode(f))&&countryInfo(countryCode(f)))
     : worldFeatures.filter(f=>{
@@ -365,21 +394,36 @@ function renderWorldRegionPaths(region){
     return;
   }
 
-  const centers={
-    'アジア':100,'ヨーロッパ':20,'アフリカ':16,
-    '北アメリカ':-110,'南アメリカ':-58,'オセアニア':155
+  // Geographic windows are intentionally fixed per region. This prevents
+  // switch order, prior pan/zoom, and outlier territories from changing layout.
+  const frames={
+    'アジア':{west:25,east:180,south:-15,north:82,center:102},
+    'ヨーロッパ':{west:-25,east:75,south:30,north:82,center:25},
+    'アフリカ':{west:-22,east:55,south:-36,north:38,center:16},
+    '北アメリカ':{west:-170,east:-50,south:5,north:85,center:-110},
+    '南アメリカ':{west:-85,east:-30,south:-58,north:15,center:-58},
+    'オセアニア':{west:110,east:200,south:-50,north:15,center:155}
   };
-  const center=region==='all'?0:(centers[region]??0);
+  const frame=region==='all'
+    ? {west:-180,east:180,south:-90,north:90,center:0}
+    : (frames[region]||frames['アジア']);
   const project=(lon,lat)=>[
-    worldX(lon,center),
-    (90-Math.max(-89.5,Math.min(89.5,lat)))/180*720
+    (lon-frame.center+180)/360*1440,
+    (90-Math.max(-90,Math.min(90,lat)))/180*720
   ];
+  const clip={
+    minX:project(frame.west,0)[0],
+    maxX:project(frame.east,0)[0],
+    minY:project(0,frame.north)[1],
+    maxY:project(0,frame.south)[1]
+  };
 
   const ownerMap=owners('world');
   svg.innerHTML=selected.map(f=>{
     const code=countryCode(f),info=countryInfo(code);
     if(!info)return '';
-    const d=geometryPath(f.geometry,project);
+    const d=geometryPath(f.geometry,project,frame.center,clip);
+    if(!d)return '';
     return `<path class="world-country" data-country="${esc(code)}" data-region="${esc(regionForWorldCountry(code,f))}" d="${d}" fill="${worldOwnerColor(ownerMap[code])}" stroke="#96958d" stroke-width=".28" vector-effect="non-scaling-stroke" fill-rule="evenodd" tabindex="0" role="button" aria-label="${esc(info.name)}"><title>${esc(info.name)}</title></path>`;
   }).join('');
   svg.setAttribute('aria-label',region==='all'?'世界地図':`${region}の地図`);
@@ -390,54 +434,26 @@ function renderWorldRegionPaths(region){
     });
   });
 
-  // Calculate the bounds from the selected countries' actual geometry.
-  // The same input always yields the same bounds regardless of switch order.
-  const xs=[],ys=[];
-  const visit=(value,code)=>{
-    if(!Array.isArray(value))return;
-    if(typeof value[0]==='number'&&typeof value[1]==='number'){
-      const lon=value[0],lat=value[1];
-      // Keep the western third of Russia in the Europe frame, as requested.
-      if(region==='ヨーロッパ'&&code==='RUS'&&lon>75)return;
-      const [x,y]=project(lon,lat);
-      xs.push(x);ys.push(y);
-    }else value.forEach(child=>visit(child,code));
-  };
-  selected.forEach(f=>visit(f.geometry?.coordinates,countryCode(f)));
-  if(!xs.length||!ys.length)return;
-
-  // Avoid spreading large GeoJSON coordinate arrays into Math.min/Math.max:
-  // this can exceed the JavaScript argument limit and abort map rendering.
-  let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
-  for(let i=0;i<xs.length;i++){
-    if(xs[i]<minX)minX=xs[i];
-    if(xs[i]>maxX)maxX=xs[i];
-  }
-  for(let i=0;i<ys.length;i++){
-    if(ys[i]<minY)minY=ys[i];
-    if(ys[i]>maxY)maxY=ys[i];
-  }
-  const padX=Math.max(14,(maxX-minX)*.055);
-  const padY=Math.max(12,(maxY-minY)*.07);
-  minX=Math.max(0,minX-padX);maxX=Math.min(1440,maxX+padX);
-  minY=Math.max(0,minY-padY);maxY=Math.min(720,maxY+padY);
-
-  // Match the actual map card's aspect ratio, then center the region.
-  const rect=svg.getBoundingClientRect();
-  const aspect=(rect.width>0&&rect.height>0)?rect.width/rect.height:1.5;
-  let viewW=Math.max(1,maxX-minX),viewH=Math.max(1,maxY-minY);
-  if(viewW/viewH>aspect)viewH=viewW/aspect;
-  else viewW=viewH*aspect;
-  const cx=(minX+maxX)/2,cy=(minY+maxY)/2;
-  let x=cx-viewW/2,y=cy-viewH/2;
-  x=Math.max(0,Math.min(1440-viewW,x));
-  y=Math.max(0,Math.min(720-viewH,y));
-  // At world scale, show the complete map in a stable 2:1 frame.
+  // Convert the geographic frame to the original map coordinate system.
+  // Expand only the shorter dimension to match the card ratio; never shift
+  // the geographic center or inherit a previous region's viewBox.
+  let x=clip.minX,y=clip.minY,w=clip.maxX-clip.minX,h=clip.maxY-clip.minY;
   if(region==='all'){
-    x=0;y=0;viewW=1440;viewH=720;
+    x=0;y=0;w=1440;h=720;
+  }else{
+    const rect=svg.getBoundingClientRect();
+    const aspect=rect.width>0&&rect.height>0?rect.width/rect.height:1.5;
+    const frameAspect=w/h;
+    if(frameAspect>aspect){
+      const targetH=w/aspect,extra=(targetH-h)/2;
+      y=Math.max(0,y-extra);h=targetH;
+    }else{
+      const targetW=h*aspect,extra=(targetW-w)/2;
+      x-=extra;w=targetW;
+    }
   }
-  worldView={x,y,w:viewW,h:viewH,base:{x,y,w:viewW,h:viewH},region};
-  svg.setAttribute('viewBox',`${x} ${y} ${viewW} ${viewH}`);
+  worldView={x,y,w,h,base:{x,y,w,h},region};
+  svg.setAttribute('viewBox',`${x} ${y} ${w} ${h}`);
   svg.setAttribute('preserveAspectRatio','xMidYMid meet');
 }
 function fitWorldRegion(region){
