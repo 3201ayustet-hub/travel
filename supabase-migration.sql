@@ -159,7 +159,11 @@ create policy murano_travel_players_access on public.murano_travel_players
 drop policy if exists murano_travel_stays_access on public.murano_travel_stays;
 create policy murano_travel_stays_access on public.murano_travel_stays
   for all to anon, authenticated using (true)
-  with check (stay_date <= current_date and length(photo_path) > 0 and map_type in ('japan','world'));
+  with check (
+    stay_date <= (now() at time zone 'Asia/Tokyo')::date
+    and length(photo_path) > 0
+    and map_type in ('japan','world')
+  );
 
 drop policy if exists murano_travel_settlements_access on public.murano_travel_settlements;
 create policy murano_travel_settlements_access on public.murano_travel_settlements
