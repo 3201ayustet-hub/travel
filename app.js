@@ -350,6 +350,9 @@ function renderWorldRegionPaths(region){
   const svg=document.querySelector('#world-svg');
   if(!svg||!worldFeatures)return;
 
+  // Always calculate from the original GeoJSON. Never inherit the previous
+  // region's zoom, pan, center, or viewBox.
+  worldView=null;
   const selected=region==='all'
     ? worldFeatures.filter(f=>!WORLD_EXCLUDED.has(countryCode(f))&&countryInfo(countryCode(f)))
     : worldFeatures.filter(f=>{
@@ -359,14 +362,19 @@ function renderWorldRegionPaths(region){
   if(!selected.length){
     svg.innerHTML='';
     svg.setAttribute('aria-label',`${region}の国境データがありません`);
-    worldView=null;
     return;
   }
 
-  const frame=region==='all'
-    ? {west:-180,east:180,south:-90,north:90,center:0}
-    : (WORLD_REGION_FRAMES[region]||{west:-180,east:180,south:-90,north:90,center:0});
-  const project=(lon,lat)=>[worldX(lon,frame.center),(90-Math.max(-89.5,Math.min(89.5,lat)))/180*720];
+  const centers={
+    'アジア':100,'ヨーロッパ':20,'アフリカ':16,
+    '北アメリカ':-110,'南アメリカ':-58,'オセアニア':155
+  };
+  const center=region==='all'?0:(centers[region]??0);
+  const project=(lon,lat)=>[
+    worldX(lon,center),
+    (90-Math.max(-89.5,Math.min(89.5,lat)))/180*720
+  ];
+
   const ownerMap=owners('world');
   svg.innerHTML=selected.map(f=>{
     const code=countryCode(f),info=countryInfo(code);
@@ -375,7 +383,6 @@ function renderWorldRegionPaths(region){
     return `<path class="world-country" data-country="${esc(code)}" data-region="${esc(regionForWorldCountry(code,f))}" d="${d}" fill="${worldOwnerColor(ownerMap[code])}" stroke="#96958d" stroke-width=".28" vector-effect="non-scaling-stroke" fill-rule="evenodd" tabindex="0" role="button" aria-label="${esc(info.name)}"><title>${esc(info.name)}</title></path>`;
   }).join('');
   svg.setAttribute('aria-label',region==='all'?'世界地図':`${region}の地図`);
-
   svg.querySelectorAll('[data-country]').forEach(n=>{
     n.addEventListener('click',()=>showCountry(n.dataset.country));
     n.addEventListener('keydown',e=>{
@@ -383,28 +390,51 @@ function renderWorldRegionPaths(region){
     });
   });
 
-  const x1=worldX(frame.west,frame.center);
-  const x2=worldX(frame.east,frame.center);
-  let x=Math.min(x1,x2),w=Math.abs(x2-x1);
-  if(w>1440)w=1440;
-  const y=(90-frame.north)/180*720;
-  const h=(frame.north-frame.south)/180*720;
-  // Slight inset keeps outlines away from the rounded map card edge.
-  const padX=w*.025,padY=h*.035;
-  x=Math.max(0,Math.min(1440-w,x-padX));
-  let viewW=Math.min(1440,w+padX*2);
-  let viewY=Math.max(0,y-padY);
-  let viewH=Math.min(720,h+padY*2);
+  // Calculate the bounds from the selected countries' actual geometry.
+  // The same input always yields the same bounds regardless of switch order.
+  const xs=[],ys=[];
+  const visit=(value,code)=>{
+    if(!Array.isArray(value))return;
+    if(typeof value[0]==='number'&&typeof value[1]==='number'){
+      const lon=value[0],lat=value[1];
+      // Keep the western third of Russia in the Europe frame, as requested.
+      if(region==='ヨーロッパ'&&code==='RUS'&&lon>75)return;
+      const [x,y]=project(lon,lat);
+      xs.push(x);ys.push(y);
+    }else value.forEach(child=>visit(child,code));
+  };
+  selected.forEach(f=>visit(f.geometry?.coordinates,countryCode(f)));
+  if(!xs.length||!ys.length)return;
+
+  let minX=Math.min(...xs),maxX=Math.max(...xs);
+  let minY=Math.min(...ys),maxY=Math.max(...ys);
+  const padX=Math.max(14,(maxX-minX)*.055);
+  const padY=Math.max(12,(maxY-minY)*.07);
+  minX=Math.max(0,minX-padX);maxX=Math.min(1440,maxX+padX);
+  minY=Math.max(0,minY-padY);maxY=Math.min(720,maxY+padY);
+
+  // Match the actual map card's aspect ratio, then center the region.
+  const rect=svg.getBoundingClientRect();
+  const aspect=(rect.width>0&&rect.height>0)?rect.width/rect.height:1.5;
+  let viewW=Math.max(1,maxX-minX),viewH=Math.max(1,maxY-minY);
+  if(viewW/viewH>aspect)viewH=viewW/aspect;
+  else viewW=viewH*aspect;
+  const cx=(minX+maxX)/2,cy=(minY+maxY)/2;
+  let x=cx-viewW/2,y=cy-viewH/2;
+  x=Math.max(0,Math.min(1440-viewW,x));
+  y=Math.max(0,Math.min(720-viewH,y));
+  // At world scale, show the complete map in a stable 2:1 frame.
   if(region==='all'){
-    x=0;viewY=0;viewW=1440;viewH=720;
+    x=0;y=0;viewW=1440;viewH=720;
   }
-  worldView={x,y:viewY,w:viewW,h:viewH,base:{x,y:viewY,w:viewW,h:viewH}};
-  svg.setAttribute('viewBox',`${x} ${viewY} ${viewW} ${viewH}`);
+  worldView={x,y,w:viewW,h:viewH,base:{x,y,w:viewW,h:viewH},region};
+  svg.setAttribute('viewBox',`${x} ${y} ${viewW} ${viewH}`);
   svg.setAttribute('preserveAspectRatio','xMidYMid meet');
 }
 function fitWorldRegion(region){
   if(!worldFeatures)return;
   worldRegion=region;
+  worldView=null;
   removeLegacyWorldZoomControls();
   renderWorldRegionPaths(region);
 }
@@ -436,45 +466,66 @@ function applyWorldZoom(factor){
 }
 function setWorldView(x,y,w,h){
   const svg=document.querySelector('#world-svg');if(!svg||!worldView)return;
-  w=Math.max(45,Math.min(1440,w));h=w/2;
-  x=Math.max(0,Math.min(1440-w,x));y=Math.max(0,Math.min(720-h,y));
-  worldView={...worldView,x,y,w,h};svg.setAttribute('viewBox',`${x} ${y} ${w} ${h}`);
+  w=Math.max(35,Math.min(1440,w));
+  h=Math.max(25,Math.min(720,h));
+  x=Math.max(0,Math.min(1440-w,x));
+  y=Math.max(0,Math.min(720-h,y));
+  worldView={...worldView,x,y,w,h};
+  svg.setAttribute('viewBox',`${x} ${y} ${w} ${h}`);
 }
 function enableWorldGestures(svg){
   if(!svg)return;
   const pointers=new Map();let start=null,moved=false,suppressClick=false;
-  const point=e=>{const r=svg.getBoundingClientRect();return{x:(e.clientX-r.left)/r.width*1440,y:(e.clientY-r.top)/r.height*720}};
+  const point=e=>{
+    const r=svg.getBoundingClientRect();
+    return {x:(e.clientX-r.left)/r.width*1440,y:(e.clientY-r.top)/r.height*720};
+  };
   const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
   svg.style.touchAction='none';
   svg.addEventListener('pointerdown',e=>{
     if(e.pointerType==='mouse'&&e.button!==0)return;
-    svg.setPointerCapture?.(e.pointerId);pointers.set(e.pointerId,point(e));moved=false;
+    svg.setPointerCapture?.(e.pointerId);
+    pointers.set(e.pointerId,point(e));
+    moved=false;
     if(pointers.size===1)start={view:{...worldView},point:point(e)};
-    else if(pointers.size===2){const pts=[...pointers.values()];start={view:{...worldView},distance:distance(pts[0],pts[1]),center:{x:(pts[0].x+pts[1].x)/2,y:(pts[0].y+pts[1].y)/2}}}
+    else if(pointers.size===2){
+      const pts=[...pointers.values()];
+      start={view:{...worldView},distance:distance(pts[0],pts[1]),center:{x:(pts[0].x+pts[1].x)/2,y:(pts[0].y+pts[1].y)/2}};
+    }
   });
   svg.addEventListener('pointermove',e=>{
     if(!pointers.has(e.pointerId))return;
-    pointers.set(e.pointerId,point(e));const v=start?.view;if(!v)return;
+    pointers.set(e.pointerId,point(e));
+    const v=start?.view;if(!v)return;
     if(pointers.size===1){
       const p=point(e),dx=p.x-start.point.x,dy=p.y-start.point.y;
       if(Math.abs(dx)+Math.abs(dy)>4)moved=true;
-      const scale=v.w/1440;setWorldView(v.x-dx*scale,v.y-dy*scale,v.w,v.h);
+      setWorldView(v.x-dx*(v.w/1440),v.y-dy*(v.h/720),v.w,v.h);
     }else if(pointers.size>=2){
-      const pts=[...pointers.values()].slice(0,2),dist=distance(pts[0],pts[1]),center={x:(pts[0].x+pts[1].x)/2,y:(pts[0].y+pts[1].y)/2};
+      const pts=[...pointers.values()].slice(0,2);
+      const dist=distance(pts[0],pts[1]);
+      const center={x:(pts[0].x+pts[1].x)/2,y:(pts[0].y+pts[1].y)/2};
       if(Math.abs(dist-start.distance)>2)moved=true;
-      const factor=start.distance/Math.max(1,dist),w=v.w*factor,h=w/2;
-      const anchorX=v.x+start.center.x/1440*v.w,anchorY=v.y+start.center.y/720*v.h;
+      const factor=start.distance/Math.max(1,dist);
+      const w=v.w*factor,h=v.h*factor;
+      const anchorX=v.x+start.center.x/1440*v.w;
+      const anchorY=v.y+start.center.y/720*v.h;
       setWorldView(anchorX-center.x/1440*w,anchorY-center.y/720*h,w,h);
     }
   });
   const finish=e=>{
     pointers.delete(e.pointerId);
-    if(moved){suppressClick=true;setTimeout(()=>suppressClick=false,180)}
-    if(pointers.size===1){const p=[...pointers.values()][0];start={view:{...worldView},point:p}}
-    else if(!pointers.size)start=null;
+    if(moved){suppressClick=true;setTimeout(()=>suppressClick=false,180);}
+    if(pointers.size===1){
+      const p=[...pointers.values()][0];
+      start={view:{...worldView},point:p};
+    }else if(!pointers.size)start=null;
   };
-  svg.addEventListener('pointerup',finish);svg.addEventListener('pointercancel',finish);
-  svg.addEventListener('click',e=>{if(suppressClick){e.stopPropagation();e.preventDefault()}},true);
+  svg.addEventListener('pointerup',finish);
+  svg.addEventListener('pointercancel',finish);
+  svg.addEventListener('click',e=>{
+    if(suppressClick){e.stopPropagation();e.preventDefault();}
+  },true);
 }
 function styleMap(svg){
   const o=owners();
